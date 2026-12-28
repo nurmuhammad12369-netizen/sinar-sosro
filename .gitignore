@@ -1,0 +1,6 @@
+app/config/config.local.php
+storage/logs/*.log
+storage/exports/*
+storage/uploads/*
+!storage/*/.gitkeep
+xampp-windows-x64-8.2.12-0-VS16-installer.exe

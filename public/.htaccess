@@ -1,0 +1,8 @@
+Options -Indexes
+<IfModule mod_headers.c>
+  Header always set X-Content-Type-Options "nosniff"
+</IfModule>
+# Config & berkas tersembunyi tidak boleh diunduh
+<FilesMatch "^(\.|config\.local\.php$)">
+  Require all denied
+</FilesMatch>
