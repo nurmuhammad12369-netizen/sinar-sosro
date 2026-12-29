@@ -175,12 +175,26 @@ function api_h_lookups(array $ctx): void
 {
     $rows = fn(string $sql) => Database::fetchAll($sql);
     $int = fn(array $r, array $keys) => array_map(function ($x) use ($keys) { foreach ($keys as $k) { $x[$k] = (int)$x[$k]; } return $x; }, $r);
+    $shifts = array_map(static function (array $s): array {
+        $start = substr((string)$s['start_time'], 0, 5);
+        $end = substr((string)$s['end_time'], 0, 5);
+        return [
+            'id'         => (int)$s['id'],
+            'shift_no'   => (int)$s['shift_no'],
+            'name'       => (string)$s['name'],
+            'start_time' => $start,
+            'end_time'   => $end,
+            'start'      => $start,
+            'end'        => $end,
+        ];
+    }, ShiftService::activeOn(date('Y-m-d')));
     ApiResponse::ok('OK', [
         'warehouses'      => $int($rows('SELECT id, code, name FROM warehouses WHERE is_active = 1 ORDER BY code'), ['id']),
         'locations'       => $int($rows('SELECT id, warehouse_id, code, name FROM locations WHERE is_active = 1 ORDER BY warehouse_id, code'), ['id', 'warehouse_id']),
         'suppliers'       => $int($rows('SELECT id, code, name FROM suppliers WHERE is_active = 1 ORDER BY name'), ['id']),
         'units'           => $int($rows('SELECT id, code, name, decimals FROM units WHERE is_active = 1 ORDER BY code'), ['id', 'decimals']),
         'container_types' => $int($rows('SELECT id, code, name FROM container_types ORDER BY id'), ['id']),
+        'shifts'          => $shifts,
     ]);
 }
 
@@ -287,8 +301,13 @@ function api_h_issue_create(array $ctx): void
     if ($mid === null) {
         throw new ApiException('material_id atau QR unit wadah pada items wajib diisi.', 422);
     }
-    // shift, waktu, petugas SENGAJA tidak dibaca dari body: ditentukan server.
     $in = ['request_id' => $rid, 'material_id' => $mid, 'items' => $items, 'production_ref' => api_str($b['production_ref'] ?? null, 100), 'notes' => api_str($b['notes'] ?? null)];
+    if (isset($b['effective_date']) && is_string($b['effective_date']) && trim($b['effective_date']) !== '') {
+        $in['effective_date'] = trim($b['effective_date']);
+    }
+    if (isset($b['shift_id']) && api_int($b['shift_id']) !== null && api_int($b['shift_id']) > 0) {
+        $in['shift_id'] = (string)api_int($b['shift_id']);
+    }
     api_tx($ctx, 'api.issue', $in, fn($actor) => StockService::postIssue($in, $actor), 'Pengeluaran berhasil dicatat.');
 }
 
@@ -400,57 +419,172 @@ function api_h_receipt_create(array $ctx): void
 // ----------------------------------------------------------------------------- stock opname (dihitung dari aplikasi; disetujui admin di website)
 function api_opname_session(int $id): array
 {
-    $s = Database::fetchOne('SELECT s.id, s.session_no, s.status, s.warehouse_id, w.code AS warehouse_code, s.counted_by, s.counted_at, s.notes, s.created_at FROM stock_opname_sessions s JOIN warehouses w ON w.id = s.warehouse_id WHERE s.id = ?', [$id]);
+    $s = Database::fetchOne('SELECT s.id, s.session_no, s.status, s.warehouse_id, w.code AS warehouse_code, w.name AS warehouse_name, s.counted_by, s.counted_at, s.notes, s.created_at FROM stock_opname_sessions s JOIN warehouses w ON w.id = s.warehouse_id WHERE s.id = ?', [$id]);
     if (!$s) { throw new ApiException('Sesi opname tidak ditemukan.', 404); }
     return $s;
+}
+
+function api_opname_parse_cancel(?string $notes): array
+{
+    $raw = trim((string)($notes ?? ''));
+    $reason = '';
+    if (preg_match('/\[Dibatalkan:\s*(.*?)\]\s*$/us', $raw, $m)) {
+        $reason = trim($m[1]);
+        $raw = trim(preg_replace('/\[Dibatalkan:\s*(.*?)\]\s*$/us', '', $raw) ?? '');
+    }
+    return [$raw, $reason];
 }
 
 function api_h_opname_list(array $ctx): void
 {
     $w = ['1=1']; $p = [];
+    $scope = (string)($_GET['scope'] ?? '');
     $st = (string)($_GET['status'] ?? '');
-    if (in_array($st, ['COUNTING', 'PENDING_APPROVAL', 'APPROVED', 'CANCELLED'], true)) { $w[] = 's.status = ?'; $p[] = $st; }
+    if (in_array($st, ['DRAFT', 'COUNTING', 'PENDING_APPROVAL', 'APPROVED', 'CANCELLED'], true)) {
+        $w[] = 's.status = ?'; $p[] = $st;
+    } elseif ($scope === 'active') {
+        $w[] = "s.status IN ('DRAFT', 'COUNTING')";
+    } elseif ($scope === 'history') {
+        $w[] = "s.status IN ('PENDING_APPROVAL', 'APPROVED', 'CANCELLED')";
+    }
     [$page, $per, $off] = api_page();
     $ws = implode(' AND ', $w);
     $total = (int)Database::fetchValue("SELECT COUNT(*) FROM stock_opname_sessions s WHERE $ws", $p);
-    $rows = Database::fetchAll("SELECT s.id, s.session_no, s.status, w.code AS warehouse_code, s.counted_by, s.created_at,
-            (SELECT COUNT(*) FROM stock_opname_items i WHERE i.session_id = s.id) AS items, (SELECT COUNT(*) FROM stock_opname_items i WHERE i.session_id = s.id AND i.physical_qty IS NOT NULL) AS counted
-        FROM stock_opname_sessions s JOIN warehouses w ON w.id = s.warehouse_id WHERE $ws ORDER BY s.id DESC LIMIT " . (int)$per . ' OFFSET ' . (int)$off, $p);
-    ApiResponse::ok('OK', ['items' => $rows, 'page' => $page, 'per_page' => $per, 'total' => $total]);
+    $rows = Database::fetchAll(
+        "SELECT s.id, s.session_no, s.status, w.code AS warehouse_code, w.name AS warehouse_name,
+                s.counted_by, s.notes, s.created_at, s.approved_at,
+                (SELECT COUNT(*) FROM stock_opname_items i WHERE i.session_id = s.id) AS total,
+                (SELECT COUNT(*) FROM stock_opname_items i WHERE i.session_id = s.id AND i.physical_qty IS NOT NULL) AS counted,
+                (SELECT COUNT(*) FROM stock_opname_items i WHERE i.session_id = s.id AND i.physical_qty IS NOT NULL AND i.physical_qty <> i.system_qty) AS diffs,
+                (SELECT GROUP_CONCAT(DISTINCT m.name ORDER BY m.name SEPARATOR ', ')
+                 FROM stock_opname_items i JOIN stock_balances b ON b.id = i.balance_id JOIN materials m ON m.id = b.material_id
+                 WHERE i.session_id = s.id) AS materials
+         FROM stock_opname_sessions s JOIN warehouses w ON w.id = s.warehouse_id
+         WHERE $ws ORDER BY s.id DESC LIMIT " . (int)$per . ' OFFSET ' . (int)$off,
+        $p
+    );
+    $items = array_map(static function (array $r): array {
+        [$cleanNotes, $cancelReason] = api_opname_parse_cancel($r['notes']);
+        $status = (string)$r['status'];
+        $info = match ($status) {
+            'APPROVED' => 'Opname disetujui admin. Saldo sistem sudah disesuaikan bila ada selisih.',
+            'CANCELLED' => $cancelReason !== ''
+                ? 'Sesi dibatalkan admin: ' . $cancelReason
+                : 'Sesi dibatalkan admin. Tidak ada saldo yang berubah.',
+            'PENDING_APPROVAL' => 'Hitungan sudah diajukan dan sedang menunggu persetujuan admin di website.',
+            default => 'Sesi sedang dalam proses penghitungan fisik.',
+        };
+        return [
+            'id'             => (int)$r['id'],
+            'session_no'     => $r['session_no'],
+            'status'         => $status,
+            'warehouse_code' => $r['warehouse_code'],
+            'warehouse'      => $r['warehouse_name'],
+            'materials'      => $r['materials'] ?: '',
+            'items'          => (int)$r['total'],
+            'total'          => (int)$r['total'],
+            'counted'        => (int)$r['counted'],
+            'diffs'          => (int)$r['diffs'],
+            'counted_by'     => $r['counted_by'],
+            'notes'          => $cleanNotes,
+            'cancel_reason'  => $cancelReason,
+            'info'           => $info,
+            'created_at'     => api_iso((string)$r['created_at']),
+            'approved_at'    => $r['approved_at'] ? api_iso((string)$r['approved_at']) : null,
+        ];
+    }, $rows);
+    ApiResponse::ok('OK', ['items' => $items, 'page' => $page, 'per_page' => $per, 'total' => $total]);
 }
 
-/** body: {request_id, warehouse_id, notes?} -> membuat sesi COUNTING berisi snapshot saldo gudang. */
+/** body: {request_id, warehouse_id, material_ids?, notes?} -> membuat sesi COUNTING berisi snapshot saldo gudang. */
 function api_h_opname_create(array $ctx): void
 {
     $b = api_body();
     $rid = api_request_id($b);
-    $in = ['request_id' => $rid, 'warehouse_id' => api_int($b['warehouse_id'] ?? null) ?? 0, 'notes' => api_str($b['notes'] ?? null, 500)];
-    api_tx($ctx, 'api.opname.create', $in, fn($actor) => StockOpnameService::create((int)$in['warehouse_id'], (string)($in['notes'] ?? ''), $actor), 'Sesi opname dibuat.');
+    $rawMids = is_array($b['material_ids'] ?? null) ? $b['material_ids'] : [];
+    $mids = array_values(array_unique(array_filter(array_map('intval', $rawMids), fn($v) => $v > 0)));
+    $in = [
+        'request_id'   => $rid,
+        'warehouse_id' => api_int($b['warehouse_id'] ?? null) ?? 0,
+        'material_ids' => $mids,
+        'notes'        => api_str($b['notes'] ?? null, 500),
+    ];
+    api_tx($ctx, 'api.opname.create', $in, fn($actor) => StockOpnameService::create((int)$in['warehouse_id'], (string)($in['notes'] ?? ''), $actor, $mids), 'Sesi opname dibuat.');
 }
 
 function api_h_opname_show(array $ctx): void
 {
     $s = api_opname_session((int)$ctx['params']['id']);
-    $items = Database::fetchAll("SELECT i.id AS item_id, i.balance_id, m.id AS material_id, m.code AS material_code, m.name AS material_name, COALESCE(sp.name, '-') AS supplier, COALESCE(l.code, '-') AS location,
-            b.quality_status, u.code AS unit, i.system_qty, i.physical_qty, i.diff_qty, i.reason
-        FROM stock_opname_items i JOIN stock_balances b ON b.id = i.balance_id JOIN materials m ON m.id = b.material_id JOIN units u ON u.id = m.unit_id
-        LEFT JOIN suppliers sp ON sp.id = b.supplier_id LEFT JOIN locations l ON l.id = b.location_id WHERE i.session_id = ? ORDER BY m.code, sp.name, l.code, b.quality_status", [$s['id']]);
-    ApiResponse::ok('OK', ['session' => $s, 'items' => $items]);
+    [$cleanNotes, $cancelReason] = api_opname_parse_cancel($s['notes']);
+    $items = Database::fetchAll(
+        "SELECT i.id, i.id AS item_id, i.balance_id, m.id AS material_id, m.code AS material_code, m.name AS material_name,
+                COALESCE(sp.name, '-') AS supplier, COALESCE(l.code, '-') AS location,
+                b.quality_status, u.code AS unit, u.decimals, i.physical_qty, i.diff_qty, i.reason
+         FROM stock_opname_items i JOIN stock_balances b ON b.id = i.balance_id JOIN materials m ON m.id = b.material_id JOIN units u ON u.id = m.unit_id
+         LEFT JOIN suppliers sp ON sp.id = b.supplier_id LEFT JOIN locations l ON l.id = b.location_id
+         WHERE i.session_id = ? ORDER BY m.name, sp.name, l.code, b.quality_status",
+        [$s['id']]
+    );
+    // Hitungan buta: saldo sistem tidak dikirim; selisih hanya diberitahukan setelah baris diisi.
+    ApiResponse::ok('OK', [
+        'session' => [
+            'id'             => (int)$s['id'],
+            'session_no'     => $s['session_no'],
+            'status'         => $s['status'],
+            'warehouse_id'   => (int)$s['warehouse_id'],
+            'warehouse_code' => $s['warehouse_code'],
+            'warehouse'      => $s['warehouse_name'],
+            'counted_by'     => $s['counted_by'],
+            'notes'          => $cleanNotes,
+            'cancel_reason'  => $cancelReason,
+        ],
+        'items' => array_map(static fn(array $r): array => [
+            'id'             => (int)$r['id'],
+            'item_id'        => (int)$r['item_id'],
+            'balance_id'     => (int)$r['balance_id'],
+            'material_id'    => (int)$r['material_id'],
+            'material_code'  => $r['material_code'],
+            'material_name'  => $r['material_name'],
+            'supplier'       => $r['supplier'],
+            'location'       => $r['location'],
+            'quality_status' => $r['quality_status'],
+            'unit'           => $r['unit'],
+            'decimals'       => (int)$r['decimals'],
+            'physical_qty'   => $r['physical_qty'] === null ? null : (float)$r['physical_qty'],
+            'has_diff'       => $r['physical_qty'] !== null && abs((float)$r['diff_qty']) > 0.0004,
+            'reason'         => $r['reason'],
+        ], $items),
+    ]);
 }
 
-/** body: {counts: [{item_id, physical_qty, reason?}], counted_by?}  Dapat dikirim berulang selama sesi COUNTING. */
+/** body: {items:[{id, physical, reason?}], submit?:bool} ATAU {counts:[{item_id, physical_qty, reason?}], counted_by?}. */
 function api_h_opname_counts(array $ctx): void
 {
     $s = api_opname_session((int)$ctx['params']['id']);
     $b = api_body();
     $rows = [];
-    foreach ((array)($b['counts'] ?? []) as $c) {
-        if (!is_array($c) || api_int($c['item_id'] ?? null) === null) { throw new ApiException('Setiap baris counts wajib punya item_id.', 422); }
-        $rows[api_int($c['item_id'])] = ['physical' => isset($c['physical_qty']) ? str_replace(',', '.', (string)$c['physical_qty']) : '', 'reason' => (string)($c['reason'] ?? '')];
+    if (is_array($b['items'] ?? null)) {
+        foreach ($b['items'] as $it) {
+            $id = is_array($it) ? api_int($it['id'] ?? $it['item_id'] ?? null) : null;
+            if ($id === null) { throw new ApiException('Setiap item wajib punya id.', 422); }
+            $phys = $it['physical'] ?? $it['physical_qty'] ?? '';
+            $rows[$id] = ['physical' => is_scalar($phys) ? str_replace(',', '.', (string)$phys) : '', 'reason' => (string)($it['reason'] ?? '')];
+        }
+    } else {
+        foreach ((array)($b['counts'] ?? []) as $c) {
+            if (!is_array($c) || api_int($c['item_id'] ?? null) === null) { throw new ApiException('Setiap baris counts wajib punya item_id.', 422); }
+            $rows[api_int($c['item_id'])] = ['physical' => isset($c['physical_qty']) ? str_replace(',', '.', (string)$c['physical_qty']) : '', 'reason' => (string)($c['reason'] ?? '')];
+        }
     }
-    if (!$rows) { throw new ApiException('counts tidak boleh kosong.', 422); }
-    StockOpnameService::saveCounts((int)$s['id'], $rows, api_str($b['counted_by'] ?? null, 120) ?? (string)($ctx['auth']['user']['full_name'] ?? ''), ['api_user_id' => (int)$ctx['auth']['user']['id']]);
-    ApiResponse::ok('Hitungan disimpan.', ['session_id' => (int)$s['id'], 'saved' => count($rows)]);
+    if (!$rows) { throw new ApiException('Hitungan tidak boleh kosong.', 422); }
+    $actor = ['api_user_id' => (int)$ctx['auth']['user']['id']];
+    StockOpnameService::saveCounts((int)$s['id'], $rows, api_str($b['counted_by'] ?? null, 120) ?? (string)($ctx['auth']['user']['full_name'] ?? ''), $actor);
+    $submitted = false;
+    if (!empty($b['submit'])) {
+        StockOpnameService::submit((int)$s['id'], $actor);
+        $submitted = true;
+    }
+    ApiResponse::ok($submitted ? 'Hitungan diajukan untuk persetujuan admin.' : 'Hitungan disimpan.', ['session_id' => (int)$s['id'], 'saved' => count($rows), 'submitted' => $submitted]);
 }
 
 /** Ajukan sesi ke admin website untuk disetujui (menerapkan penyesuaian stok). Semua baris harus terhitung. */

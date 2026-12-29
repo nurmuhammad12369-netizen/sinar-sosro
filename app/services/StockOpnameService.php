@@ -18,9 +18,9 @@ final class StockOpnameService
         return $s;
     }
 
-    public static function create(int $warehouseId, string $notes, array $actor): array
+    public static function create(int $warehouseId, string $notes, array $actor, array $materialIds = []): array
     {
-        return Database::transaction(function () use ($warehouseId, $notes, $actor) {
+        return Database::transaction(function () use ($warehouseId, $notes, $actor, $materialIds) {
             $wh = Database::fetchOne('SELECT id, code, is_active FROM warehouses WHERE id = ?', [$warehouseId]);
             if (!$wh || !(int)$wh['is_active']) {
                 throw new StockException('Gudang tidak valid atau nonaktif.', 422);
@@ -28,9 +28,18 @@ final class StockOpnameService
             if ((int)Database::fetchValue("SELECT COUNT(*) FROM stock_opname_sessions WHERE warehouse_id = ? AND status IN ('DRAFT','COUNTING','PENDING_APPROVAL')", [$warehouseId]) > 0) {
                 throw new StockException('Masih ada sesi opname yang belum selesai untuk gudang ini. Selesaikan atau batalkan lebih dulu.', 409);
             }
-            $bals = Database::fetchAll('SELECT id, qty FROM stock_balances WHERE warehouse_id = ? ORDER BY material_id, supplier_id, location_id, quality_status FOR UPDATE', [$warehouseId]);
-            if (!$bals) {
-                throw new StockException('Belum ada catatan stok di gudang ini. Masukkan saldo awal atau penerimaan lebih dulu.', 422);
+            $mids = array_values(array_unique(array_filter(array_map('intval', $materialIds), fn($v) => $v > 0)));
+            if ($mids) {
+                $ph = implode(',', array_fill(0, count($mids), '?'));
+                $bals = Database::fetchAll("SELECT id, qty FROM stock_balances WHERE warehouse_id = ? AND material_id IN ($ph) ORDER BY material_id, supplier_id, location_id, quality_status FOR UPDATE", array_merge([$warehouseId], $mids));
+                if (!$bals) {
+                    throw new StockException('Belum ada catatan stok untuk bahan yang dipilih di gudang ini.', 422);
+                }
+            } else {
+                $bals = Database::fetchAll('SELECT id, qty FROM stock_balances WHERE warehouse_id = ? ORDER BY material_id, supplier_id, location_id, quality_status FOR UPDATE', [$warehouseId]);
+                if (!$bals) {
+                    throw new StockException('Belum ada catatan stok di gudang ini. Masukkan saldo awal atau penerimaan lebih dulu.', 422);
+                }
             }
             $no = DocNumber::next('OPNAME');
             $sid = Database::insert("INSERT INTO stock_opname_sessions (session_no, warehouse_id, status, notes, admin_id, api_user_id) VALUES (?,?,'COUNTING',?,?,?)",

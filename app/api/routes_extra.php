@@ -17,9 +17,6 @@ function api_routes_extra(): array
         ['GET',  '#^/stock-units/by-qr/(?P<code>[^/]+)/history$#',          'api_x_unit_history',        true],
         ['GET',  '#^/notifications$#',                                      'api_x_notifications',       true],
         ['GET',  '#^/reports/shift-summary$#',                              'api_x_shift_summary',       true],
-        ['GET',  '#^/opname/sessions$#',                                    'api_x_opname_list',         true],
-        ['GET',  '#^/opname/sessions/(?P<id>\d+)$#',                        'api_x_opname_show',         true],
-        ['POST', '#^/opname/sessions/(?P<id>\d+)/counts$#',                 'api_x_opname_counts',       true],
         ['GET',  '#^/receipts/recent$#',                                    'api_x_receipts_recent',     true],
         ['GET',  '#^/reports/monthly-usage$#',                              'api_x_monthly_usage',       true],
     ];
