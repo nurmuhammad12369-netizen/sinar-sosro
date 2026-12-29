@@ -1,0 +1,27 @@
+FROM dunglas/frankenphp:1-php8.2-alpine
+
+# Ekstensi PHP yang dibutuhkan aplikasi (MySQL PDO + multibyte string) dan CA bundle untuk SSL TiDB Cloud
+RUN apk add --no-cache ca-certificates \
+    && install-php-extensions pdo_mysql mbstring
+
+# Gunakan konfigurasi PHP production dan pastikan tidak mengekspos versi PHP
+RUN mv "$PHP_INI_DIR/php.ini-production" "$PHP_INI_DIR/php.ini" \
+    && printf "expose_php = Off\ndisplay_errors = Off\nlog_errors = On\nerror_log = /dev/stderr\n" > "$PHP_INI_DIR/conf.d/vercel.ini"
+
+WORKDIR /app
+
+COPY Caddyfile /etc/caddy/Caddyfile
+COPY app /app/app
+COPY public /app/public
+
+# Folder storage kosong (di Vercel filesystem tidak persisten; log utama diarahkan ke stderr)
+RUN mkdir -p /app/storage/logs /app/storage/backups /app/storage/uploads /app/storage/exports \
+    && chown -R www-data:www-data /app/storage
+
+# Default env untuk Vercel (tetap dapat dioverride di Vercel Project Settings)
+ENV APP_BASE_URL="" \
+    APP_API_BASE_URL="/api/v1" \
+    APP_LOG_STDERR="true" \
+    TRUST_PROXY="true"
+
+EXPOSE 80

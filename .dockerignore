@@ -1,0 +1,15 @@
+.git
+.gitignore
+.env
+.env.*
+!.env.example
+app/config/config.local.php
+database/
+scripts/
+storage/logs/*.log
+storage/backups/*
+storage/uploads/*
+storage/exports/*
+!storage/*/.gitkeep
+xampp-windows-*.exe
+*.md

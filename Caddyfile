@@ -1,0 +1,28 @@
+{
+    frankenphp
+    admin off
+    auto_https off
+}
+
+:{$PORT:80} {
+    root * /app/public
+    encode zstd br gzip
+
+    header {
+        X-Content-Type-Options "nosniff"
+    }
+
+    # Blokir file tersembunyi (.htaccess, .env, dll.) dan config.local.php
+    @blocked path_regexp (^|/)\.|/config\.local\.php$
+    respond @blocked 403
+
+    # Arahkan semua request /api/v1/* (selain file fisik) ke front controller API v1.
+    # REQUEST_URI asli tetap diteruskan ke PHP sehingga api_path() tetap membaca rute penuh.
+    @api {
+        path /api/v1 /api/v1/*
+        not file
+    }
+    rewrite @api /api/v1/index.php
+
+    php_server
+}

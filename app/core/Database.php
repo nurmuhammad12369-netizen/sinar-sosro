@@ -13,12 +13,19 @@ final class Database
             $dsn = sprintf('mysql:host=%s;port=%d;dbname=%s;charset=%s', $c['host'], (int)$c['port'], $c['name'], $c['charset']);
             $offset = (new DateTime('now', new DateTimeZone((string)config('app.timezone'))))->format('P');
             try {
-                self::$pdo = new PDO($dsn, (string)$c['user'], (string)$c['pass'], [
+                $options = [
                     PDO::ATTR_ERRMODE            => PDO::ERRMODE_EXCEPTION,
                     PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
                     PDO::ATTR_EMULATE_PREPARES   => false,
                     PDO::ATTR_STRINGIFY_FETCHES  => false,
-                ]);
+                ];
+                if (!empty($c['ssl_ca']) && defined('PDO::MYSQL_ATTR_SSL_CA')) {
+                    $options[PDO::MYSQL_ATTR_SSL_CA] = (string)$c['ssl_ca'];
+                    if (defined('PDO::MYSQL_ATTR_SSL_VERIFY_SERVER_CERT')) {
+                        $options[PDO::MYSQL_ATTR_SSL_VERIFY_SERVER_CERT] = (bool)($c['ssl_verify'] ?? true);
+                    }
+                }
+                self::$pdo = new PDO($dsn, (string)$c['user'], (string)$c['pass'], $options);
                 self::$pdo->exec("SET NAMES utf8mb4");
                 self::$pdo->exec("SET time_zone = '" . $offset . "'");
                 self::$pdo->exec("SET SESSION sql_mode = 'STRICT_TRANS_TABLES,NO_ZERO_DATE,NO_ZERO_IN_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION'");

@@ -47,7 +47,16 @@ function is_post(): bool
 
 function client_ip(): string
 {
-    // Sengaja TIDAK mempercayai X-Forwarded-For (tidak ada proxy di LAN pabrik).
+    if (config('security.trust_proxy', false)) {
+        $fwd = (string)($_SERVER['HTTP_X_FORWARDED_FOR'] ?? '');
+        if ($fwd !== '') {
+            $first = trim(explode(',', $fwd)[0]);
+            if (filter_var($first, FILTER_VALIDATE_IP) !== false) {
+                return substr($first, 0, 45);
+            }
+        }
+    }
+    // Bawaan LAN pabrik tanpa proxy: abaikan X-Forwarded-For kecuali TRUST_PROXY=1.
     return substr((string)($_SERVER['REMOTE_ADDR'] ?? '0.0.0.0'), 0, 45);
 }
 
@@ -141,13 +150,17 @@ function today_long(): string
 function log_error($e, string $channel = 'app'): void
 {
     try {
+        $msg = ($e instanceof Throwable)
+            ? get_class($e) . ': ' . $e->getMessage() . ' @ ' . basename($e->getFile()) . ':' . $e->getLine()
+            : (string)$e;
+        if (config('log.stderr', false)) {
+            @error_log('[' . $channel . '] ' . $msg);
+            return;
+        }
         $dir = (string)config('log.dir');
         if (!is_dir($dir)) {
             @mkdir($dir, 0775, true);
         }
-        $msg = ($e instanceof Throwable)
-            ? get_class($e) . ': ' . $e->getMessage() . ' @ ' . basename($e->getFile()) . ':' . $e->getLine()
-            : (string)$e;
         @file_put_contents($dir . '/' . $channel . '-' . date('Y-m-d') . '.log',
             '[' . date('Y-m-d H:i:s') . '] ' . $msg . PHP_EOL, FILE_APPEND | LOCK_EX);
     } catch (Throwable $ignored) {
