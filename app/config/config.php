@@ -40,9 +40,9 @@ $defaults = [
         'ssl_verify' => $envBool('DB_SSL_VERIFY', true),
     ],
     'session' => [
+        // Sesi disimpan di tabel app_sessions (DB bersama) dan tidak memiliki batas waktu login.
         'name'             => $env('SESSION_NAME', 'SSGSESS'),
-        'idle_timeout'     => (int)$env('SESSION_IDLE_TIMEOUT', '1800'),   // detik tanpa aktivitas
-        'absolute_timeout' => (int)$env('SESSION_ABSOLUTE_TIMEOUT', '28800'),  // 8 jam sejak login
+        'cookie_lifetime'  => 86400 * 30,   // 30 hari; tetap aktif selama dipakai, tanpa batasan jam
     ],
     'security' => [
         'login_max_attempts'  => (int)$env('LOGIN_MAX_ATTEMPTS', '5'),    // dipakai bila belum ada di app_settings

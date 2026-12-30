@@ -86,7 +86,7 @@ $resetId = isset($_GET['reset']) ? (int)$_GET['reset'] : 0;
 $resetUser = $resetId ? Database::fetchOne('SELECT id, username, full_name FROM api_users WHERE id = ?', [$resetId]) : null;
 $showNew = (($_GET['action'] ?? '') === 'new');
 $users = Database::fetchAll('SELECT u.id, u.username, u.full_name, u.is_active, u.last_login_at, u.created_at,
-        (SELECT COUNT(*) FROM api_tokens t WHERE t.api_user_id = u.id AND t.revoked_at IS NULL AND t.expires_at > NOW()) AS live_tokens
+        (SELECT COUNT(*) FROM api_tokens t WHERE t.api_user_id = u.id AND t.revoked_at IS NULL) AS live_tokens
     FROM api_users u ORDER BY u.username');
 
 render_page('Petugas (Akun Aplikasi)', 'petugas', function () use ($users, $errors, $old, $showNew, $resetUser) {

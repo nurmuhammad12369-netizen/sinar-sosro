@@ -1,8 +1,16 @@
 <?php
 declare(strict_types=1);
 
+require_once __DIR__ . '/DbSessionHandler.php';
+
+/**
+ * Sesi login disimpan di database bersama agar tetap ada saat pindah halaman / berpindah instance Vercel.
+ * Tidak ada idle timeout, absolute timeout, atau validasi User-Agent yang memaksa login ulang.
+ */
 final class Session
 {
+    private const COOKIE_LIFETIME = 86400 * 30;   // 30 hari; tidak ada batasan jam login
+
     public static function start(): void
     {
         if (session_status() === PHP_SESSION_ACTIVE) {
@@ -14,40 +22,17 @@ final class Session
         ini_set('session.use_strict_mode', '1');
         ini_set('session.use_only_cookies', '1');
         ini_set('session.use_trans_sid', '0');
+        ini_set('session.gc_maxlifetime', (string)self::COOKIE_LIFETIME);
         session_name((string)config('session.name'));
         session_set_cookie_params([
-            'lifetime' => 0,
+            'lifetime' => self::COOKIE_LIFETIME,
             'path'     => '/',
             'secure'   => $https,
             'httponly' => true,
             'samesite' => 'Lax',
         ]);
+        session_set_save_handler(new DbSessionHandler(), true);
         session_start();
-        self::validate();
-    }
-
-    private static function validate(): void
-    {
-        $fp = hash('sha256', (string)($_SERVER['HTTP_USER_AGENT'] ?? ''));
-        if (isset($_SESSION['_fp']) && !hash_equals((string)$_SESSION['_fp'], $fp)) {
-            self::destroy();
-            return;
-        }
-        $_SESSION['_fp'] = $fp;
-
-        if (!empty($_SESSION['admin_id'])) {
-            $now  = time();
-            $idle = (int)config('session.idle_timeout');
-            $abs  = (int)config('session.absolute_timeout');
-            $last = (int)($_SESSION['_last'] ?? $now);
-            $born = (int)($_SESSION['_login_at'] ?? $now);
-            if (($now - $last) > $idle || ($now - $born) > $abs) {
-                self::destroy();
-                Flash::add('warning', 'Sesi berakhir. Silakan login kembali.');
-                return;
-            }
-            $_SESSION['_last'] = $now;
-        }
     }
 
     public static function regenerate(): void
@@ -75,6 +60,5 @@ final class Session
         }
         session_start();
         session_regenerate_id(true);
-        $_SESSION['_fp'] = hash('sha256', (string)($_SERVER['HTTP_USER_AGENT'] ?? ''));
     }
 }

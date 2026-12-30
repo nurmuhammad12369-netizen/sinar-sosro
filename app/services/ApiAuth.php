@@ -33,13 +33,10 @@ final class ApiAuth
         }
 
         $token = bin2hex(random_bytes(32));
-        $ttl = max(1, (int)Settings::get('api_token_ttl_hours', 12));
-        $tid = Database::insert('INSERT INTO api_tokens (api_user_id, token_hash, device_label, ip_address, expires_at) VALUES (?,?,?,?, (NOW() + INTERVAL ' . $ttl . ' HOUR))',
-            [$row['id'], hash('sha256', $token), $device !== null ? mb_substr($device, 0, 100) : null, client_ip()]);
+        // Tanpa batasan jam: token berlaku sampai dicabut (logout / admin revoke).
+        $tid = Database::insert('INSERT INTO api_tokens (api_user_id, token_hash, device_label, ip_address, expires_at) VALUES (?,?,?,?,?)',
+            [$row['id'], hash('sha256', $token), $device !== null ? mb_substr($device, 0, 100) : null, client_ip(), '2099-12-31 23:59:59']);
         Database::execute('UPDATE api_users SET last_login_at = NOW() WHERE id = ?', [$row['id']]);
-        if (random_int(1, 50) === 1) {
-            Database::execute('DELETE FROM api_tokens WHERE expires_at < (NOW() - INTERVAL 7 DAY)');
-        }
         Audit::log('API_LOGIN', 'api_users', (int)$row['id'], 'Login petugas: ' . $row['username'], null, ['perangkat' => $device !== null ? mb_substr($device, 0, 100) : null], ['type' => 'API', 'id' => (int)$row['id'], 'label' => $row['username']]);   // perangkat dicatat agar riwayat login tetap lengkap setelah token dibersihkan
         $exp = (string)Database::fetchValue('SELECT expires_at FROM api_tokens WHERE id = ?', [$tid]);
         return ['token' => $token, 'token_type' => 'Bearer', 'expires_at' => date('c', (int)strtotime($exp)),
@@ -71,7 +68,7 @@ final class ApiAuth
             throw $fail;
         }
         $r = Database::fetchOne('SELECT t.id AS token_id, t.expires_at, u.id, u.username, u.full_name, u.is_active
-            FROM api_tokens t JOIN api_users u ON u.id = t.api_user_id WHERE t.token_hash = ? AND t.revoked_at IS NULL AND t.expires_at > NOW()', [hash('sha256', $t)]);
+            FROM api_tokens t JOIN api_users u ON u.id = t.api_user_id WHERE t.token_hash = ? AND t.revoked_at IS NULL', [hash('sha256', $t)]);
         if (!$r || (int)$r['is_active'] !== 1) {
             throw $fail;
         }
