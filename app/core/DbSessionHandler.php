@@ -24,15 +24,15 @@ final class DbSessionHandler implements SessionHandlerInterface
         self::$ensured = true;
     }
 
+    private static function missingTable(Throwable $e): bool
+    {
+        return $e instanceof PDOException && $e->getCode() === '42S02';
+    }
+
     public function open(string $path, string $name): bool
     {
-        try {
-            self::ensureTable();
-            return true;
-        } catch (Throwable $e) {
-            log_error($e, 'session');
-            return false;
-        }
+        // Jangan jalankan DDL di setiap request (Vercel = 1 proses baru per request dingin) agar tidak tambah round-trip.
+        return true;
     }
 
     public function close(): bool
@@ -46,6 +46,16 @@ final class DbSessionHandler implements SessionHandlerInterface
             $v = Database::fetchValue('SELECT data FROM app_sessions WHERE id = ?', [$id]);
             return $v === null ? '' : (string)$v;
         } catch (Throwable $e) {
+            if (self::missingTable($e)) {
+                try {
+                    self::ensureTable();
+                    $v = Database::fetchValue('SELECT data FROM app_sessions WHERE id = ?', [$id]);
+                    return $v === null ? '' : (string)$v;
+                } catch (Throwable $e2) {
+                    log_error($e2, 'session');
+                    return '';
+                }
+            }
             log_error($e, 'session');
             return '';
         }
@@ -61,6 +71,20 @@ final class DbSessionHandler implements SessionHandlerInterface
             );
             return true;
         } catch (Throwable $e) {
+            if (self::missingTable($e)) {
+                try {
+                    self::ensureTable();
+                    Database::execute(
+                        'INSERT INTO app_sessions (id, data, last_activity) VALUES (?,?,?)
+                         ON DUPLICATE KEY UPDATE data = VALUES(data), last_activity = VALUES(last_activity)',
+                        [$id, $data, time()]
+                    );
+                    return true;
+                } catch (Throwable $e2) {
+                    log_error($e2, 'session');
+                    return false;
+                }
+            }
             log_error($e, 'session');
             return false;
         }
@@ -72,6 +96,9 @@ final class DbSessionHandler implements SessionHandlerInterface
             Database::execute('DELETE FROM app_sessions WHERE id = ?', [$id]);
             return true;
         } catch (Throwable $e) {
+            if (self::missingTable($e)) {
+                return true;
+            }
             log_error($e, 'session');
             return false;
         }
@@ -82,6 +109,9 @@ final class DbSessionHandler implements SessionHandlerInterface
         try {
             return Database::execute('DELETE FROM app_sessions WHERE last_activity < ?', [time() - $max_lifetime]);
         } catch (Throwable $e) {
+            if (self::missingTable($e)) {
+                return 0;
+            }
             log_error($e, 'session');
             return 0;
         }
