@@ -51,8 +51,11 @@ $pageTitle  = $pageTitle ?? 'Halaman';
         $__group = '';
         if (!$minimal) {
             foreach ($menu as $__g) { foreach ($__g['items'] as $__i) { if (($__i['key'] ?? '') === $activeMenu) { $__group = (string)$__g['group']; } } }
-            $__unread = (int)Database::fetchValue('SELECT COUNT(*) FROM notifications WHERE is_read = 0');
-            $__notifs = Database::fetchAll('SELECT id, title, severity, is_read, created_at FROM notifications ORDER BY is_read ASC, id DESC LIMIT 5');
+            // Satu query untuk badge + daftar notifikasi (mengurangi round-trip DB per halaman).
+            $__notifs = Database::fetchAll("SELECT id, title, severity, is_read, created_at,
+                    (SELECT COUNT(*) FROM notifications n2 WHERE n2.is_read = 0) AS unread_total
+                FROM notifications ORDER BY is_read ASC, id DESC LIMIT 5");
+            $__unread = $__notifs ? (int)($__notifs[0]['unread_total'] ?? 0) : (int)Database::fetchValue('SELECT COUNT(*) FROM notifications WHERE is_read = 0');
             $__quick = [['Penerimaan Bahan', 'admin/inventory/penerimaan.php', 'inbox'], ['Bahan Keluar ke Produksi', 'admin/inventory/pengeluaran.php', 'outbox'], ['Transfer / Sisa Produksi', 'admin/inventory/transfer.php', 'swap'],
                         ['Repacking', 'admin/inventory/repacking.php', 'repeat'], ['Stock Opname', 'admin/inventory/opname.php', 'clipboard'], ['Cari / Scan QR', 'admin/inventory/cari-qr.php', 'qr']];
         }

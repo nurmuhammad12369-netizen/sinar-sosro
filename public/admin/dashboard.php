@@ -7,9 +7,8 @@ require_once APP_PATH . '/core/temp_ui.php';
 if ((int)Settings::get('schedule_check_on_dashboard', 1) === 1) {
     try { TempService::refreshStatuses(); } catch (Throwable $e) { log_error($e); }
 }
-$kpi = ['issues' => (int)Database::fetchValue("SELECT COUNT(*) FROM issues WHERE effective_date = ? AND status = 'POSTED'", [date('Y-m-d')]),
-        'alarms' => (int)Database::fetchValue('SELECT COUNT(*) FROM temp_alarms WHERE acknowledged_at IS NULL')];
 $today = date('Y-m-d');
+$kpi = ['issues' => 0, 'alarms' => 0];
 $to    = valid_date(input_str('to', 10, 'get')) ?: $today;
 $from  = valid_date(input_str('from', 10, 'get')) ?: date('Y-m-d', strtotime($to . ' -29 days'));
 if ($from > $to) { $from = $to; }
@@ -33,18 +32,37 @@ $in = $matIds ? implode(',', $matIds) : '0';
 $whSql = $wh > 0 ? ' AND m.warehouse_id = ' . (int)$wh : '';
 
 // ---------------- kartu ringkasan ----------------
-$nMat  = (int)Database::fetchValue('SELECT COUNT(*) FROM materials WHERE is_active = 1');
+$tom = date('Y-m-d', strtotime('+1 day'));
+// Gabungkan KPI/count sederhana jadi 1 round-trip (lebih ringan di koneksi DB remote/Vercel).
+$sumRow = Database::fetchOne(
+    "SELECT
+        (SELECT COUNT(*) FROM issues WHERE effective_date = ? AND status = 'POSTED') AS issues,
+        (SELECT COUNT(*) FROM temp_alarms WHERE acknowledged_at IS NULL) AS alarms,
+        (SELECT COUNT(*) FROM materials WHERE is_active = 1) AS nmat,
+        (SELECT COUNT(*) FROM transfers WHERE status = 'POSTED' AND effective_date = ?) AS ntrf,
+        (SELECT COUNT(*) FROM repackings WHERE status = 'POSTED' AND effective_date = ?) AS nrep,
+        (SELECT COUNT(*) FROM temp_devices WHERE is_active = 1) AS ndev,
+        (SELECT COUNT(*) FROM temp_readings WHERE measured_at >= ? AND measured_at < ?) AS nchk",
+    [$today, $today, $today, $today, $tom]
+) ?? [];
+$kpi = ['issues' => (int)($sumRow['issues'] ?? 0), 'alarms' => (int)($sumRow['alarms'] ?? 0)];
+$nMat  = (int)($sumRow['nmat'] ?? 0);
 $byCat = Database::fetchAll("SELECT c.name AS cat, u.code AS ucode, SUM(b.qty) AS qty FROM stock_balances b JOIN materials m ON m.id = b.material_id JOIN material_categories c ON c.id = m.category_id
     JOIN units u ON u.id = m.unit_id WHERE b.quality_status = 'LAYAK' AND b.qty > 0 GROUP BY c.id, c.name, u.id, u.code ORDER BY c.id, u.code");
 $byWh  = Database::fetchAll("SELECT w.code AS wcode, u.code AS ucode, SUM(b.qty) AS qty FROM stock_balances b JOIN materials m ON m.id = b.material_id JOIN warehouses w ON w.id = b.warehouse_id
     JOIN units u ON u.id = m.unit_id WHERE b.quality_status = 'LAYAK' AND b.qty > 0 GROUP BY w.id, w.code, u.id, u.code ORDER BY w.code, u.code");
-$tom = date('Y-m-d', strtotime('+1 day'));
-$todayIn  = Database::fetchAll("SELECT u.code AS ucode, SUM(m.qty_signed) AS qty, COUNT(DISTINCT m.ref_id) AS n FROM stock_movements m JOIN units u ON u.id = m.unit_id WHERE m.movement_type = 'RECEIPT' AND m.effective_date = ? GROUP BY u.id, u.code", [$today]);
-$todayOut = Database::fetchAll("SELECT u.code AS ucode, SUM(-m.qty_signed) AS qty, COUNT(DISTINCT m.ref_id) AS n FROM stock_movements m JOIN units u ON u.id = m.unit_id WHERE m.movement_type = 'ISSUE' AND m.effective_date = ? GROUP BY u.id, u.code", [$today]);
-$nTrf = (int)Database::fetchValue("SELECT COUNT(*) FROM transfers WHERE status = 'POSTED' AND effective_date = ?", [$today]);
-$nRep = (int)Database::fetchValue("SELECT COUNT(*) FROM repackings WHERE status = 'POSTED' AND effective_date = ?", [$today]);
-$nDev = (int)Database::fetchValue('SELECT COUNT(*) FROM temp_devices WHERE is_active = 1');
-$nChk = (int)Database::fetchValue('SELECT COUNT(*) FROM temp_readings WHERE measured_at >= ? AND measured_at < ?', [$today, $tom]);
+$todayMoves = Database::fetchAll("SELECT CASE WHEN m.movement_type = 'RECEIPT' THEN 'IN' ELSE 'OUT' END AS dir, u.code AS ucode,
+        SUM(CASE WHEN m.movement_type = 'RECEIPT' THEN m.qty_signed ELSE -m.qty_signed END) AS qty,
+        COUNT(DISTINCT m.ref_id) AS n
+    FROM stock_movements m JOIN units u ON u.id = m.unit_id
+    WHERE m.movement_type IN ('RECEIPT','ISSUE') AND m.effective_date = ?
+    GROUP BY dir, u.id, u.code", [$today]);
+$todayIn = []; $todayOut = [];
+foreach ($todayMoves as $r) { if (($r['dir'] ?? '') === 'IN') { $todayIn[] = $r; } else { $todayOut[] = $r; } }
+$nTrf = (int)($sumRow['ntrf'] ?? 0);
+$nRep = (int)($sumRow['nrep'] ?? 0);
+$nDev = (int)($sumRow['ndev'] ?? 0);
+$nChk = (int)($sumRow['nchk'] ?? 0);
 $slot = ['SUDAH_DIPERIKSA' => 0, 'BELUM_DIPERIKSA' => 0, 'TERLAMBAT' => 0, 'TERLEWAT' => 0];
 foreach (Database::fetchAll('SELECT status, COUNT(*) AS n FROM temp_schedule_status WHERE check_date = ? GROUP BY status', [$today]) as $r) { $slot[$r['status']] = (int)$r['n']; }
 $worst = ['AMAN' => 0, 'WASPADA' => 0, 'BAHAYA' => 0, 'PERLU_KOREKSI' => 0];
